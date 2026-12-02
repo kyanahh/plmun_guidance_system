@@ -54,7 +54,15 @@ function followupFlash($type, $message)
 
 function followupRedirect()
 {
-    header('Location: followups.php');
+    $caseId = (int)($_POST['return_case_id'] ?? 0);
+
+    $url = 'followups.php';
+
+    if ($caseId > 0) {
+        $url .= '?case_id=' . $caseId;
+    }
+
+    header('Location: ' . $url);
     exit;
 }
 
@@ -1045,6 +1053,14 @@ include __DIR__ . '/../includes/navbar.php';
 
             <form method="GET" class="followup-search-form">
 
+                <?php if ($selectedCaseId > 0): ?>
+                    <input
+                        type="hidden"
+                        name="case_id"
+                        value="<?= $selectedCaseId ?>"
+                    >
+                <?php endif; ?>
+
                 <input
                     type="text"
                     name="search"
@@ -1337,6 +1353,12 @@ include __DIR__ . '/../includes/navbar.php';
 
                 <input
                     type="hidden"
+                    name="return_case_id"
+                    value="<?= $selectedCaseId ?>"
+                >
+
+                <input
+                    type="hidden"
                     name="action"
                     value="schedule_followup"
                 >
@@ -1502,6 +1524,11 @@ include __DIR__ . '/../includes/navbar.php';
                 action="followups.php"
                 id="editFollowupForm"
             >
+                <input
+                    type="hidden"
+                    name="return_case_id"
+                    value="<?= $selectedCaseId ?>"
+                >
 
                 <input
                     type="hidden"
@@ -1631,6 +1658,12 @@ include __DIR__ . '/../includes/navbar.php';
         <div class="followup-modal-body">
 
             <form method="POST" action="followups.php">
+
+                <input
+                    type="hidden"
+                    name="return_case_id"
+                    value="<?= $selectedCaseId ?>"
+                >
 
                 <input
                     type="hidden"
@@ -1855,6 +1888,11 @@ include __DIR__ . '/../includes/navbar.php';
                 action="followups.php"
                 id="statusFollowupForm"
             >
+                <input
+                    type="hidden"
+                    name="return_case_id"
+                    value="<?= $selectedCaseId ?>"
+                >
 
                 <input
                     type="hidden"

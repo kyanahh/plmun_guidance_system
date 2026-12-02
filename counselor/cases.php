@@ -204,7 +204,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $st  = trim($_POST['case_status'] ?? 'open');
 
     $allowedStatus = ['open', 'ongoing', 'on_hold', 'closed'];
-    $allowedPriority = ['low', 'medium', 'high'];
+    $allowedPriority = ['low', 'medium', 'high', 'urgent'];
 
     $allowedCategories = [
         'Academic',
@@ -944,6 +944,7 @@ include __DIR__ . '/../includes/navbar.php';
                 <option value="low">Low</option>
                 <option value="medium">Medium</option>
                 <option value="high">High</option>
+                <option value="urgent">Urgent</option>
             </select>
 
             <label>Status</label>

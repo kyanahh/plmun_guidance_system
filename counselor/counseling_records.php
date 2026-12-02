@@ -240,6 +240,7 @@ $recordColumns = counselorRecordColumns(
 );
 
 $requiredRecordColumns = [
+    'counseling_record_id',
     'appointment_id',
     'student_id',
     'counselor_id',
@@ -248,7 +249,8 @@ $requiredRecordColumns = [
     'session_notes',
     'assessment_summary',
     'recommendations',
-    'confidentiality_level'
+    'confidentiality_level',
+    'created_at'
 ];
 
 foreach ($requiredRecordColumns as $requiredColumn) {
@@ -524,7 +526,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $allowedPriorities = [
             'low',
             'medium',
-            'high'
+            'high',
+            'urgent'
         ];
 
         // --------------------------------------------------------
@@ -677,6 +680,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'case_priority' => $casePriority,
 
             'case_status' => 'open',
+
+            'date_opened' => date('Y-m-d'),
 
             'created_at' => date('Y-m-d H:i:s'),
 
@@ -1022,12 +1027,25 @@ $sql = "
     SELECT
         cr.*,
         $studentNameExpression AS student_name,
-        $studentNumberExpression AS student_number
+        $studentNumberExpression AS student_number,
+
+        (
+            SELECT c.case_id
+            FROM cases c
+            WHERE c.counseling_record_id = cr.counseling_record_id
+              AND c.counselor_id = cr.counselor_id
+            LIMIT 1
+        ) AS linked_case_id
+
     FROM counseling_records cr
+
     LEFT JOIN student_profiles sp
         ON sp.student_id = cr.student_id
+
     WHERE $whereSQL
+
     ORDER BY cr.session_date DESC
+
     LIMIT $limit OFFSET $offset
 ";
 
@@ -1472,11 +1490,30 @@ include __DIR__ . '/../includes/navbar.php';
                                 <i class="fas fa-edit"></i>
                                 Edit
                             </button>
-                            <button type="button" class="btn-primary-green create-case-record mt-1"
-                                data-record-id="<?= (int)$record['counseling_record_id'] ?>"
-                                data-student-name="<?= counselorRecordEscape($record['student_name']) ?>">
-                                <i class="fas fa-folder-plus"></i> Case / Follow-up
-                            </button>
+                                <?php if (!empty($record['linked_case_id'])): ?>
+
+                                    <a
+                                        href="followups.php?case_id=<?= (int)$record['linked_case_id'] ?>"
+                                        class="btn-primary-green mt-1"
+                                        style="display:inline-block;text-decoration:none;"
+                                    >
+                                        <i class="fas fa-folder-open"></i>
+                                        Open Follow-ups
+                                    </a>
+
+                                <?php else: ?>
+
+                                    <button
+                                        type="button"
+                                        class="btn-primary-green create-case-record mt-1"
+                                        data-record-id="<?= (int)$record['counseling_record_id'] ?>"
+                                        data-student-name="<?= counselorRecordEscape($record['student_name']) ?>"
+                                    >
+                                        <i class="fas fa-folder-plus"></i>
+                                        Create Case
+                                    </button>
+
+                                <?php endif; ?>
                         </td>
 
                     </tr>
@@ -2050,7 +2087,7 @@ include __DIR__ . '/../includes/navbar.php';
     <div class="record-form-group"><label>Student</label><input id="createCaseStudent" type="text" readonly style="width:100%;padding:12px;border:1px solid #ddd;border-radius:8px;background:#f8fafc"></div>
     <div class="record-form-group"><label>Case Title <span class="required">*</span></label><input name="case_title" required maxlength="255" placeholder="e.g. Academic Performance Support" style="width:100%;padding:12px;border:1px solid #ddd;border-radius:8px"></div>
     <div class="record-form-group"><label>Category <span class="required">*</span></label><select name="case_category" required style="width:100%;padding:12px;border:1px solid #ddd;border-radius:8px"><option value="">Select category</option><option value="Academic">Academic</option><option value="Personal/Emotional">Personal/Emotional</option><option value="Social/Interpersonal">Social/Interpersonal</option><option value="Family">Family</option><option value="Career">Career</option><option value="Behavioral">Behavioral</option><option value="Health">Health</option><option value="Financial">Financial</option><option value="Crisis">Crisis</option><option value="Other">Other</option></select></div>
-    <div class="record-form-group"><label>Priority</label><select name="case_priority" style="width:100%;padding:12px;border:1px solid #ddd;border-radius:8px"><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option></select></div>
+    <div class="record-form-group"><label>Priority</label><select name="case_priority" style="width:100%;padding:12px;border:1px solid #ddd;border-radius:8px"><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option><option value="urgent">Urgent</option></select></div>
     <div class="record-modal-actions"><button type="button" class="record-btn-cancel" onclick="closeCreateCaseModal()">Cancel</button><button type="submit" class="record-btn-save"><i class="fas fa-folder-plus"></i> Create Case</button></div>
    </form>
   </div>

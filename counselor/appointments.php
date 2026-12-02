@@ -520,19 +520,43 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             counselorAppointmentRedirect();
         }
 
+        // Validate actual calendar date and time.
+        $dateObject = DateTime::createFromFormat(
+            '!Y-m-d',
+            $appointmentDate
+        );
+
+        $timeObject = DateTime::createFromFormat(
+            '!H:i',
+            $appointmentTime
+        );
+
         if (
-            !preg_match(
-                '/^\d{4}-\d{2}-\d{2}$/',
-                $appointmentDate
-            ) ||
-            !preg_match(
-                '/^\d{2}:\d{2}$/',
-                $appointmentTime
-            )
+            !$dateObject ||
+            $dateObject->format('Y-m-d') !== $appointmentDate ||
+            !$timeObject ||
+            $timeObject->format('H:i') !== $appointmentTime
         ) {
             counselorAppointmentFlash(
                 'error',
                 'Invalid appointment date or time.'
+            );
+
+            counselorAppointmentRedirect();
+        }
+
+        // Prevent rescheduling an appointment into the past.
+        $scheduledDateTime = strtotime(
+            $appointmentDate . ' ' . $appointmentTime
+        );
+
+        if (
+            $scheduledDateTime === false ||
+            $scheduledDateTime <= time()
+        ) {
+            counselorAppointmentFlash(
+                'error',
+                'Appointments must be scheduled for a future date and time.'
             );
 
             counselorAppointmentRedirect();
@@ -648,19 +672,45 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $counselorId
         );
 
-        if ($stmt->execute() && $stmt->affected_rows >= 0) {
-            try {
-                counselorAppointmentNotifyStudent(
-                    $db,
-                    $appointmentId,
-                    'Appointment Schedule Updated',
-                    'Your counselor updated your appointment details. New schedule: ' . date('F d, Y', strtotime($appointmentDate)) . ' at ' . date('h:i A', strtotime($appointmentTime)) . '. Please review the updated appointment in the system.',
-                    'appointment_updated'
+        $updateSuccessful = $stmt->execute();
+        $hasChanges = $stmt->affected_rows > 0;
+
+        if ($updateSuccessful) {
+
+            if ($hasChanges) {
+
+                try {
+                    counselorAppointmentNotifyStudent(
+                        $db,
+                        $appointmentId,
+                        'Appointment Schedule Updated',
+                        'Your counselor updated your appointment details. New schedule: ' .
+                        date('F d, Y', strtotime($appointmentDate)) .
+                        ' at ' .
+                        date('h:i A', strtotime($appointmentTime)) .
+                        '. Please review the updated appointment in the system.',
+                        'appointment_updated'
+                    );
+
+                    counselorAppointmentFlash(
+                        'success',
+                        'Appointment details updated and student notified.'
+                    );
+
+                } catch (Throwable $e) {
+                    counselorAppointmentFlash(
+                        'error',
+                        'Appointment details were updated, but the notification could not be created.'
+                    );
+                }
+
+            } else {
+                counselorAppointmentFlash(
+                    'success',
+                    'No changes were necessary. Appointment details remain the same.'
                 );
-                counselorAppointmentFlash('success', 'Appointment details updated and student notified.');
-            } catch (Throwable $e) {
-                counselorAppointmentFlash('error', 'Appointment details were updated, but the notification could not be created: ' . $e->getMessage());
             }
+
         } else {
             counselorAppointmentFlash(
                 'error',
@@ -727,7 +777,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         counselorAppointmentRedirect();
     }
 
-
     // ========================================================
     // MARK APPOINTMENT AS COMPLETED
     // ========================================================
@@ -739,9 +788,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 status = 'completed',
                 updated_at = CURRENT_TIMESTAMP
             WHERE appointment_id = ?
-            AND counselor_id = ?
-            AND status = 'approved'
-            AND appointment_date <= CURDATE()
+              AND counselor_id = ?
+              AND status = 'approved'
+              AND TIMESTAMP(appointment_date, appointment_time) <= NOW()
         ");
 
         $stmt->bind_param(
@@ -760,82 +809,30 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     'Your guidance appointment has been marked as completed.',
                     'appointment_completed'
                 );
-                counselorAppointmentFlash('success', 'Appointment marked as completed and student notified.');
+
+                counselorAppointmentFlash(
+                    'success',
+                    'Appointment marked as completed and student notified.'
+                );
+
             } catch (Throwable $e) {
-                counselorAppointmentFlash('error', 'Appointment was marked completed, but the notification could not be created: ' . $e->getMessage());
+                counselorAppointmentFlash(
+                    'error',
+                    'Appointment was marked completed, but the notification could not be created.'
+                );
             }
 
         } else {
-
             counselorAppointmentFlash(
                 'error',
-                'Unable to complete this appointment. Verify that it is assigned to you, is approved, and is not scheduled for a future date.'
+                'Unable to complete this appointment. It must be assigned to you, approved, and scheduled for a time that has already passed.'
             );
         }
 
         $stmt->close();
-
         counselorAppointmentRedirect();
     }
 
-    // ========================================================
-// MARK APPOINTMENT AS COMPLETED
-// ========================================================
-if ($action === 'complete' && $appointmentId > 0) {
-
-    $stmt = $db->prepare("
-        UPDATE appointments
-        SET
-            status = 'completed',
-            updated_at = CURRENT_TIMESTAMP
-        WHERE appointment_id = ?
-          AND counselor_id = ?
-          AND status = 'approved'
-          AND TIMESTAMP(appointment_date, appointment_time) <= NOW()
-    ");
-
-    $stmt->bind_param(
-        "ii",
-        $appointmentId,
-        $counselorId
-    );
-
-    if ($stmt->execute() && $stmt->affected_rows === 1) {
-
-        try {
-            counselorAppointmentNotifyStudent(
-                $db,
-                $appointmentId,
-                'Appointment Completed',
-                'Your guidance appointment has been marked as completed.',
-                'appointment_completed'
-            );
-
-            counselorAppointmentFlash(
-                'success',
-                'Appointment marked as completed and student notified.'
-            );
-
-        } catch (Throwable $e) {
-
-            counselorAppointmentFlash(
-                'error',
-                'Appointment was marked completed, but the notification could not be created.'
-            );
-        }
-
-    } else {
-
-        counselorAppointmentFlash(
-            'error',
-            'Unable to complete this appointment. It must be assigned to you, approved, and scheduled for a time that has already passed.'
-        );
-    }
-
-    $stmt->close();
-
-    counselorAppointmentRedirect();
-}
 }
 
 // ------------------------------------------------------------

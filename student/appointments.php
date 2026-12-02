@@ -83,6 +83,120 @@ function studentAppointmentPick(array $columns, array $options): ?string
 }
 
 // ---------------------------------------------------------
+// NOTIFY ALL COUNSELORS ABOUT A NEW APPOINTMENT REQUEST
+// ---------------------------------------------------------
+function studentAppointmentNotifyCounselors(
+    mysqli $db,
+    int $appointmentId,
+    string $studentName,
+    string $appointmentDate,
+    string $appointmentTime,
+    string $appointmentType
+): int {
+
+    // Get registered counselor accounts that have staff profiles.
+    $counselorQuery = $db->prepare("
+        SELECT DISTINCT u.user_id
+        FROM users u
+        INNER JOIN staff_profiles sp
+            ON sp.user_id = u.user_id
+        WHERE LOWER(u.role) = 'counselor'
+    ");
+
+    if (!$counselorQuery) {
+        error_log(
+            'Counselor notification lookup failed: ' . $db->error
+        );
+        return 0;
+    }
+
+    if (!$counselorQuery->execute()) {
+        error_log(
+            'Counselor notification lookup execution failed: ' .
+            $counselorQuery->error
+        );
+
+        $counselorQuery->close();
+        return 0;
+    }
+
+    $result = $counselorQuery->get_result();
+
+    $counselorUserIds = [];
+
+    while ($row = $result->fetch_assoc()) {
+        $counselorUserIds[] = (int)$row['user_id'];
+    }
+
+    $counselorQuery->close();
+
+    if (empty($counselorUserIds)) {
+        return 0;
+    }
+
+    // Prepare notification insertion.
+    $notificationStmt = $db->prepare("
+        INSERT INTO notifications (
+            user_id,
+            notification_title,
+            notification_message,
+            notification_type,
+            related_id,
+            is_read
+        )
+        VALUES (?, ?, ?, ?, ?, 0)
+    ");
+
+    if (!$notificationStmt) {
+        error_log(
+            'Counselor notification insert preparation failed: ' .
+            $db->error
+        );
+        return 0;
+    }
+
+    $title = 'New Appointment Request';
+
+    $message = $studentName .
+        ' submitted a new ' . $appointmentType .
+        ' appointment request for ' .
+        date('F d, Y', strtotime($appointmentDate)) .
+        ' at ' .
+        date('h:i A', strtotime($appointmentTime)) .
+        '. Please review the pending appointment request.';
+
+    $type = 'appointment_request';
+
+    $successfulNotifications = 0;
+
+    foreach ($counselorUserIds as $counselorUserId) {
+
+        $notificationStmt->bind_param(
+            'isssi',
+            $counselorUserId,
+            $title,
+            $message,
+            $type,
+            $appointmentId
+        );
+
+        if ($notificationStmt->execute()) {
+            $successfulNotifications++;
+        } else {
+            error_log(
+                'Unable to notify counselor user ID ' .
+                $counselorUserId . ': ' .
+                $notificationStmt->error
+            );
+        }
+    }
+
+    $notificationStmt->close();
+
+    return $successfulNotifications;
+}
+
+// ---------------------------------------------------------
 // CSRF
 // ---------------------------------------------------------
 if (empty($_SESSION['student_appointments_csrf'])) {
@@ -299,15 +413,35 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         );
 
         if ($stmt->execute()) {
+
+            // Get the newly created appointment ID.
+            $newAppointmentId = (int)$db->insert_id;
+
+            // Notify all counselors about the new request.
+            $notifiedCounselors = studentAppointmentNotifyCounselors(
+                $db,
+                $newAppointmentId,
+                $studentName,
+                $appointmentDate,
+                $appointmentTime,
+                $appointmentType
+            );
+
+            // Appointment submission remains successful even if
+            // notification delivery encounters an issue.
             studentAppointmentFlash(
                 'success',
-                'Your appointment request has been submitted successfully. Please wait for confirmation.'
+                'Your appointment request has been submitted successfully. ' .
+                'Please wait for confirmation.'
             );
+
         } else {
+
             studentAppointmentFlash(
                 'error',
                 'Unable to submit appointment request.'
             );
+
         }
 
         $stmt->close();

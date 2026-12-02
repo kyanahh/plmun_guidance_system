@@ -12,18 +12,18 @@ if (!isset($conn) || !($conn instanceof mysqli)) {
     require_once __DIR__ . '/../config/database.php';
 }
 
-/* Student notifications only */
+/* Notifications */
 $notifications = [];
 $unreadCount = 0;
 
 if (
-    $userRole === 'student' &&
-    isset($userId) &&
+    in_array(strtolower($userRole), ['student', 'counselor'], true) &&
+    !empty($userId) &&
     isset($conn) &&
     $conn instanceof mysqli
 ) {
 
-    /* Unread count */
+    // Unread count
     $countStmt = $conn->prepare("
         SELECT COUNT(*) AS unread_count
         FROM notifications
@@ -35,15 +35,14 @@ if (
         $countStmt->bind_param("i", $userId);
         $countStmt->execute();
 
-        $countResult = $countStmt->get_result();
-        $countRow = $countResult->fetch_assoc();
+        $countRow = $countStmt->get_result()->fetch_assoc();
 
         $unreadCount = (int)($countRow['unread_count'] ?? 0);
 
         $countStmt->close();
     }
 
-    /* Latest 5 notifications */
+    // Latest 5 notifications
     $notificationStmt = $conn->prepare("
         SELECT
             notification_id,
@@ -96,126 +95,128 @@ if (
     <!-- RIGHT -->
     <div class="navbar-right">
 
-        <?php if ($userRole === 'student'): ?>
+        <?php if (in_array(strtolower($userRole), ['student', 'counselor'], true)): ?>
 
-            <!-- STUDENT NOTIFICATIONS -->
-            <div class="dropdown">
+        <!-- NOTIFICATIONS -->
+        <div class="dropdown">
 
-                <button class="navbar-icon-button position-relative"
-                        type="button"
-                        data-bs-toggle="dropdown"
-                        data-bs-auto-close="outside"
-                        aria-expanded="false"
-                        title="Notifications">
+            <button class="navbar-icon-button position-relative"
+                    type="button"
+                    data-bs-toggle="dropdown"
+                    data-bs-auto-close="outside"
+                    aria-expanded="false"
+                    title="Notifications">
 
-                    <i class="bi bi-bell"></i>
+                <i class="bi bi-bell"></i>
 
-                    <?php if ($unreadCount > 0): ?>
-                        <span class="notification-badge">
-                            <?= $unreadCount > 99 ? '99+' : $unreadCount ?>
-                        </span>
-                    <?php endif; ?>
+                <?php if ($unreadCount > 0): ?>
+                    <span class="notification-badge">
+                        <?= $unreadCount > 99 ? '99+' : $unreadCount ?>
+                    </span>
+                <?php endif; ?>
 
-                </button>
+            </button>
 
-                <div class="dropdown-menu dropdown-menu-end notification-dropdown">
+            <div class="dropdown-menu dropdown-menu-end notification-dropdown">
 
-                    <div class="notification-dropdown-header">
+                <div class="notification-dropdown-header">
 
-                        <div>
-                            <strong>Notifications</strong>
+                    <div>
+                        <strong>Notifications</strong>
 
-                            <?php if ($unreadCount > 0): ?>
-                                <span class="text-muted small">
-                                    (<?= $unreadCount ?> unread)
-                                </span>
-                            <?php endif; ?>
+                        <?php if ($unreadCount > 0): ?>
+                            <span class="text-muted small">
+                                (<?= $unreadCount ?> unread)
+                            </span>
+                        <?php endif; ?>
+                    </div>
+
+                </div>
+
+                <div class="notification-dropdown-list">
+
+                    <?php if (empty($notifications)): ?>
+
+                        <div class="notification-empty">
+
+                            <i class="bi bi-bell-slash"></i>
+
+                            <p>No notifications yet.</p>
+
                         </div>
 
-                    </div>
+                    <?php else: ?>
 
-                    <div class="notification-dropdown-list">
+                        <?php foreach ($notifications as $notification): ?>
 
-                        <?php if (empty($notifications)): ?>
+                            <?php
+                                $notificationPage = strtolower($userRole) === 'counselor'
+                                    ? '../counselor/notifications.php'
+                                    : '../student/notifications.php';
+                            ?>
 
-                            <div class="notification-empty">
+                            <a class="notification-item
+                                <?= (int)$notification['is_read'] === 0
+                                    ? 'notification-unread'
+                                    : '' ?>"
+                            href="<?= $notificationPage ?>?id=<?= (int)$notification['notification_id'] ?>">
 
-                                <i class="bi bi-bell-slash"></i>
+                                <div class="notification-item-icon">
+                                    <i class="bi bi-bell"></i>
+                                </div>
 
-                                <p>No notifications yet.</p>
+                                <div class="notification-item-content">
 
-                            </div>
-
-                        <?php else: ?>
-
-                            <?php foreach ($notifications as $notification): ?>
-
-                                <a class="notification-item
-                                    <?= $notification['is_read'] == 0
-                                        ? 'notification-unread'
-                                        : '' ?>"
-                                   href="../student/notifications.php?id=<?= (int)$notification['notification_id'] ?>">
-
-                                    <div class="notification-item-icon">
-
-                                        <i class="bi bi-bell"></i>
-
+                                    <div class="notification-item-title">
+                                        <?= htmlspecialchars(
+                                            $notification['notification_title']
+                                        ) ?>
                                     </div>
 
-                                    <div class="notification-item-content">
+                                    <div class="notification-item-message">
+                                        <?= htmlspecialchars(
+                                            $notification['notification_message']
+                                        ) ?>
+                                    </div>
 
-                                        <div class="notification-item-title">
-                                            <?= htmlspecialchars(
-                                                $notification['notification_title']
-                                            ) ?>
-                                        </div>
-
-                                        <div class="notification-item-message">
-                                            <?= htmlspecialchars(
-                                                $notification['notification_message']
-                                            ) ?>
-                                        </div>
-
-                                        <div class="notification-item-date">
-
-                                            <?= date(
+                                    <div class="notification-item-date">
+                                        <?= !empty($notification['created_at'])
+                                            ? date(
                                                 'M d, Y h:i A',
-                                                strtotime(
-                                                    $notification['created_at']
-                                                )
-                                            ) ?>
-
-                                        </div>
-
+                                                strtotime($notification['created_at'])
+                                            )
+                                            : '' ?>
                                     </div>
 
-                                    <?php if ($notification['is_read'] == 0): ?>
+                                </div>
 
-                                        <span class="notification-dot"></span>
+                                <?php if ((int)$notification['is_read'] === 0): ?>
+                                    <span class="notification-dot"></span>
+                                <?php endif; ?>
 
-                                    <?php endif; ?>
+                            </a>
 
-                                </a>
+                        <?php endforeach; ?>
 
-                            <?php endforeach; ?>
+                    <?php endif; ?>
 
-                        <?php endif; ?>
+                </div>
 
-                    </div>
+                <div class="notification-dropdown-footer">
 
-                    <div class="notification-dropdown-footer">
-
-                        <a href="../student/notifications.php">
-                            View All Notifications
-                        </a>
-
-                    </div>
+                    <a href="<?= strtolower($userRole) === 'counselor'
+                        ? '../counselor/notifications.php'
+                        : '../student/notifications.php' ?>">
+                        View All Notifications
+                    </a>
 
                 </div>
 
             </div>
 
-        <?php endif; ?>
+        </div>
+
+    <?php endif; ?>
 
         <!-- USER -->
         <div class="navbar-user">
