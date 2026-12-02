@@ -5,16 +5,219 @@ require_once __DIR__ . '/../includes/auth.php';
 
 requireRole('administrator');
 
+// Establish the actual database connection
+require_once __DIR__ . '/../config/database.php';
+
 $pageTitle = "Dashboard";
 $activePage = "dashboard";
 
-require_once "../includes/header.php";
-require_once "../includes/sidebar.php";
+/*
+|--------------------------------------------------------------------------
+| DASHBOARD DATA
+|--------------------------------------------------------------------------
+*/
+
+$totalStudents = 0;
+$pendingAppointments = 0;
+$activeCases = 0;
+$scheduledFollowups = 0;
+
+$recentAppointments = [];
+
+/*
+|--------------------------------------------------------------------------
+| DATABASE COUNT HELPER
+|--------------------------------------------------------------------------
+*/
+
+function adminDashboardCount(mysqli $conn, string $sql): int
+{
+    try {
+        $result = $conn->query($sql);
+        $row = $result->fetch_assoc();
+
+        return (int) ($row['total'] ?? 0);
+
+    } catch (Throwable $e) {
+        error_log('Admin dashboard count error: ' . $e->getMessage());
+        return 0;
+    }
+}
+
+/*
+|--------------------------------------------------------------------------
+| REGISTERED STUDENTS
+|--------------------------------------------------------------------------
+*/
+
+$totalStudents = adminDashboardCount(
+    $conn,
+    "SELECT COUNT(*) AS total
+     FROM student_profiles"
+);
+
+/*
+|--------------------------------------------------------------------------
+| PENDING APPOINTMENTS
+|--------------------------------------------------------------------------
+*/
+
+$pendingAppointments = adminDashboardCount(
+    $conn,
+    "SELECT COUNT(*) AS total
+     FROM appointments
+     WHERE status = 'pending'"
+);
+
+/*
+|--------------------------------------------------------------------------
+| ACTIVE CASES
+|--------------------------------------------------------------------------
+*/
+
+$activeCases = adminDashboardCount(
+    $conn,
+    "SELECT COUNT(*) AS total
+     FROM cases
+     WHERE case_status IN ('open', 'ongoing')"
+);
+
+/*
+|--------------------------------------------------------------------------
+| SCHEDULED FOLLOW-UPS
+|--------------------------------------------------------------------------
+*/
+
+$scheduledFollowups = adminDashboardCount(
+    $conn,
+    "SELECT COUNT(*) AS total
+     FROM case_followups
+     WHERE followup_status = 'scheduled'"
+);
+
+/*
+|--------------------------------------------------------------------------
+| RECENT APPOINTMENTS
+|--------------------------------------------------------------------------
+*/
+
+try {
+
+    $sql = "
+        SELECT
+            a.appointment_id,
+            a.appointment_date,
+            a.appointment_time,
+            a.status,
+            sp.student_number,
+            sp.first_name,
+            sp.middle_name,
+            sp.last_name,
+            sp.suffix
+
+        FROM appointments a
+
+        INNER JOIN student_profiles sp
+            ON a.student_id = sp.student_id
+
+        ORDER BY
+            a.created_at DESC,
+            a.appointment_id DESC
+
+        LIMIT 5
+    ";
+
+    $result = $conn->query($sql);
+
+    while ($row = $result->fetch_assoc()) {
+        $recentAppointments[] = $row;
+    }
+
+} catch (Throwable $e) {
+
+    error_log(
+        'Admin dashboard appointments error: ' . $e->getMessage()
+    );
+
+}
+
+/*
+|--------------------------------------------------------------------------
+| FORMAT STUDENT NAME
+|--------------------------------------------------------------------------
+*/
+
+function adminDashboardStudentName(array $student): string
+{
+    $parts = [];
+
+    if (!empty($student['first_name'])) {
+        $parts[] = $student['first_name'];
+    }
+
+    if (!empty($student['middle_name'])) {
+        $parts[] = $student['middle_name'];
+    }
+
+    if (!empty($student['last_name'])) {
+        $parts[] = $student['last_name'];
+    }
+
+    $name = implode(' ', $parts);
+
+    if (!empty($student['suffix'])) {
+        $name .= ' ' . $student['suffix'];
+    }
+
+    return trim($name);
+}
+
+/*
+|--------------------------------------------------------------------------
+| APPOINTMENT STATUS BADGE
+|--------------------------------------------------------------------------
+*/
+
+function adminDashboardStatusClass(string $status): string
+{
+    switch (strtolower($status)) {
+
+        case 'approved':
+            return 'bg-success';
+
+        case 'completed':
+            return 'bg-primary';
+
+        case 'pending':
+            return 'bg-warning text-dark';
+
+        case 'rejected':
+        case 'cancelled':
+        case 'missed':
+            return 'bg-danger';
+
+        case 'rescheduled':
+            return 'bg-info text-dark';
+
+        default:
+            return 'bg-secondary';
+    }
+}
+
+/*
+|--------------------------------------------------------------------------
+| PAGE LAYOUT
+|--------------------------------------------------------------------------
+*/
+
+require_once __DIR__ . '/../includes/header.php';
+require_once __DIR__ . '/../includes/sidebar.php';
+
 ?>
 
 <div class="main-wrapper">
 
-    <?php require_once "../includes/navbar.php"; ?>
+    <?php require_once __DIR__ . '/../includes/navbar.php'; ?>
 
     <main class="page-content">
 
@@ -34,7 +237,7 @@ require_once "../includes/sidebar.php";
         <!-- SUMMARY CARDS -->
         <div class="row g-4 mb-4">
 
-            <!-- STUDENTS -->
+            <!-- REGISTERED STUDENTS -->
             <div class="col-12 col-sm-6 col-xl-3">
 
                 <div class="dashboard-card">
@@ -52,7 +255,7 @@ require_once "../includes/sidebar.php";
                     </div>
 
                     <div class="dashboard-card-value">
-                        0
+                        <?= number_format($totalStudents); ?>
                     </div>
 
                     <small class="text-muted">
@@ -63,7 +266,7 @@ require_once "../includes/sidebar.php";
 
             </div>
 
-            <!-- APPOINTMENTS -->
+            <!-- PENDING APPOINTMENTS -->
             <div class="col-12 col-sm-6 col-xl-3">
 
                 <div class="dashboard-card">
@@ -81,7 +284,7 @@ require_once "../includes/sidebar.php";
                     </div>
 
                     <div class="dashboard-card-value">
-                        0
+                        <?= number_format($pendingAppointments); ?>
                     </div>
 
                     <small class="text-muted">
@@ -92,7 +295,7 @@ require_once "../includes/sidebar.php";
 
             </div>
 
-            <!-- CASES -->
+            <!-- ACTIVE CASES -->
             <div class="col-12 col-sm-6 col-xl-3">
 
                 <div class="dashboard-card">
@@ -110,18 +313,18 @@ require_once "../includes/sidebar.php";
                     </div>
 
                     <div class="dashboard-card-value">
-                        0
+                        <?= number_format($activeCases); ?>
                     </div>
 
                     <small class="text-muted">
-                        Ongoing monitoring
+                        Open and ongoing cases
                     </small>
 
                 </div>
 
             </div>
 
-            <!-- FOLLOWUPS -->
+            <!-- SCHEDULED FOLLOW-UPS -->
             <div class="col-12 col-sm-6 col-xl-3">
 
                 <div class="dashboard-card">
@@ -139,11 +342,11 @@ require_once "../includes/sidebar.php";
                     </div>
 
                     <div class="dashboard-card-value">
-                        0
+                        <?= number_format($scheduledFollowups); ?>
                     </div>
 
                     <small class="text-muted">
-                        Follow-up activities
+                        Scheduled follow-up activities
                     </small>
 
                 </div>
@@ -192,18 +395,88 @@ require_once "../includes/sidebar.php";
 
                             <tbody>
 
-                                <tr>
+                                <?php if (!empty($recentAppointments)): ?>
 
-                                    <td colspan="4"
-                                        class="text-center text-muted py-5">
+                                    <?php foreach ($recentAppointments as $appointment): ?>
 
-                                        <i class="bi bi-calendar2-x fs-3 d-block mb-2"></i>
+                                        <tr>
 
-                                        No appointments available.
+                                            <td>
 
-                                    </td>
+                                                <div class="fw-semibold">
 
-                                </tr>
+                                                    <?= htmlspecialchars(
+                                                        adminDashboardStudentName($appointment),
+                                                        ENT_QUOTES,
+                                                        'UTF-8'
+                                                    ); ?>
+
+                                                </div>
+
+                                                <small class="text-muted">
+
+                                                    <?= htmlspecialchars(
+                                                        $appointment['student_number'],
+                                                        ENT_QUOTES,
+                                                        'UTF-8'
+                                                    ); ?>
+
+                                                </small>
+
+                                            </td>
+
+                                            <td>
+
+                                                <?= date(
+                                                    'M d, Y',
+                                                    strtotime($appointment['appointment_date'])
+                                                ); ?>
+
+                                            </td>
+
+                                            <td>
+
+                                                <?= date(
+                                                    'h:i A',
+                                                    strtotime($appointment['appointment_time'])
+                                                ); ?>
+
+                                            </td>
+
+                                            <td>
+
+                                                <span class="badge <?= adminDashboardStatusClass($appointment['status']); ?>">
+
+                                                    <?= htmlspecialchars(
+                                                        ucfirst($appointment['status']),
+                                                        ENT_QUOTES,
+                                                        'UTF-8'
+                                                    ); ?>
+
+                                                </span>
+
+                                            </td>
+
+                                        </tr>
+
+                                    <?php endforeach; ?>
+
+                                <?php else: ?>
+
+                                    <tr>
+
+                                        <td colspan="4"
+                                            class="text-center text-muted py-5">
+
+                                            <i class="bi bi-calendar2-x fs-3 d-block mb-2"></i>
+
+                                            No appointments available.
+
+                                        </td>
+
+                                    </tr>
+
+                                <?php endif; ?>
 
                             </tbody>
 
@@ -270,57 +543,8 @@ require_once "../includes/sidebar.php";
 
         </div>
 
-        <!-- RECENT ACTIVITY -->
-        <div class="content-card mt-4">
-
-            <div class="content-card-header">
-
-                <h5 class="content-card-title">
-                    Recent System Activity
-                </h5>
-
-            </div>
-
-            <div class="table-container">
-
-                <table class="system-table">
-
-                    <thead>
-
-                        <tr>
-                            <th>User</th>
-                            <th>Activity</th>
-                            <th>Module</th>
-                            <th>Date</th>
-                        </tr>
-
-                    </thead>
-
-                    <tbody>
-
-                        <tr>
-
-                            <td colspan="4"
-                                class="text-center text-muted py-5">
-
-                                <i class="bi bi-clock-history fs-3 d-block mb-2"></i>
-
-                                No recent activities.
-
-                            </td>
-
-                        </tr>
-
-                    </tbody>
-
-                </table>
-
-            </div>
-
-        </div>
-
     </main>
 
-    <?php require_once "../includes/footer.php"; ?>
+    <?php require_once __DIR__ . '/../includes/footer.php'; ?>
 
 </div>

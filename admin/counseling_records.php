@@ -8,7 +8,7 @@
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../includes/auth.php';
 
-$activePage = "counseling-records";
+$activePage = "counseling_records";
 
 requireLogin();
 requireRole('administrator');

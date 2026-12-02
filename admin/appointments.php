@@ -169,6 +169,200 @@ function appointmentRedirect()
 }
 
 // ---------------------------------------------------------
+// NOTIFICATION HELPER
+// notifications.user_id references users.user_id
+// ---------------------------------------------------------
+function appointmentNotifyUser(
+    mysqli $db,
+    int $userId,
+    string $title,
+    string $message,
+    string $type,
+    int $relatedId
+): bool {
+
+    if ($userId <= 0 || !appointmentTableExists($db, 'notifications')) {
+        return false;
+    }
+
+    $stmt = $db->prepare("
+        INSERT INTO notifications (
+            user_id,
+            notification_title,
+            notification_message,
+            notification_type,
+            related_id,
+            is_read
+        )
+        VALUES (?, ?, ?, ?, ?, 0)
+    ");
+
+    if (!$stmt) {
+        error_log('Appointment notification prepare error: ' . $db->error);
+        return false;
+    }
+
+    $stmt->bind_param(
+        "isssi",
+        $userId,
+        $title,
+        $message,
+        $type,
+        $relatedId
+    );
+
+    $success = $stmt->execute();
+
+    if (!$success) {
+        error_log('Appointment notification error: ' . $stmt->error);
+    }
+
+    $stmt->close();
+
+    return $success;
+}
+
+
+// ---------------------------------------------------------
+// NOTIFY THE STUDENT ASSOCIATED WITH AN APPOINTMENT
+// ---------------------------------------------------------
+function appointmentNotifyStudent(
+    mysqli $db,
+    int $appointmentId,
+    string $title,
+    string $message,
+    string $type
+): bool {
+
+    $stmt = $db->prepare("
+        SELECT sp.user_id
+        FROM appointments a
+        INNER JOIN student_profiles sp
+            ON sp.student_id = a.student_id
+        WHERE a.appointment_id = ?
+        LIMIT 1
+    ");
+
+    if (!$stmt) {
+        return false;
+    }
+
+    $stmt->bind_param("i", $appointmentId);
+    $stmt->execute();
+
+    $student = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+
+    if (!$student || empty($student['user_id'])) {
+        return false;
+    }
+
+    return appointmentNotifyUser(
+        $db,
+        (int)$student['user_id'],
+        $title,
+        $message,
+        $type,
+        $appointmentId
+    );
+}
+
+
+// ---------------------------------------------------------
+// NOTIFY ALL REGISTERED COUNSELORS
+// ---------------------------------------------------------
+function appointmentNotifyCounselors(
+    mysqli $db,
+    int $appointmentId,
+    string $title,
+    string $message,
+    string $type
+): int {
+
+    $stmt = $db->prepare("
+        SELECT DISTINCT u.user_id
+        FROM users u
+        INNER JOIN staff_profiles sp
+            ON sp.user_id = u.user_id
+        WHERE LOWER(u.role) = 'counselor'
+    ");
+
+    if (!$stmt) {
+        return 0;
+    }
+
+    $stmt->execute();
+    $result = $stmt->get_result();
+
+    $count = 0;
+
+    while ($row = $result->fetch_assoc()) {
+
+        if (appointmentNotifyUser(
+            $db,
+            (int)$row['user_id'],
+            $title,
+            $message,
+            $type,
+            $appointmentId
+        )) {
+            $count++;
+        }
+    }
+
+    $stmt->close();
+
+    return $count;
+}
+
+
+// ---------------------------------------------------------
+// NOTIFY THE ASSIGNED COUNSELOR
+// ---------------------------------------------------------
+function appointmentNotifyAssignedCounselor(
+    mysqli $db,
+    int $appointmentId,
+    string $title,
+    string $message,
+    string $type
+): bool {
+
+    $stmt = $db->prepare("
+        SELECT u.user_id
+        FROM appointments a
+        INNER JOIN staff_profiles sp
+            ON sp.staff_id = a.counselor_id
+        INNER JOIN users u
+            ON u.user_id = sp.user_id
+        WHERE a.appointment_id = ?
+        LIMIT 1
+    ");
+
+    if (!$stmt) {
+        return false;
+    }
+
+    $stmt->bind_param("i", $appointmentId);
+    $stmt->execute();
+
+    $counselor = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+
+    if (!$counselor) {
+        return false;
+    }
+
+    return appointmentNotifyUser(
+        $db,
+        (int)$counselor['user_id'],
+        $title,
+        $message,
+        $type,
+        $appointmentId
+    );
+}
+
+// ---------------------------------------------------------
 // DETECT DATABASE STRUCTURE
 // ---------------------------------------------------------
 $studentColumns = appointmentColumns($db, 'student_profiles');
@@ -276,6 +470,9 @@ if ($staffPrimary) {
             cp.`$staffPrimary` AS counselor_id,
             $counselorName AS counselor_name
         FROM staff_profiles cp
+        INNER JOIN users cu
+            ON cu.`$userPrimary` = cp.`$staffUserFK`
+        WHERE LOWER(cu.role) = 'counselor'
         ORDER BY counselor_name ASC
     ";
 
@@ -284,6 +481,42 @@ if ($staffPrimary) {
     if ($counselorListResult) {
         while ($row = $counselorListResult->fetch_assoc()) {
             $counselors[] = $row;
+        }
+    }
+}
+
+// ---------------------------------------------------------
+// STUDENT LIST FOR ADMINISTRATOR-CREATED APPOINTMENTS
+// ---------------------------------------------------------
+$students = [];
+
+if ($studentPrimary) {
+
+    $studentListQuery = "
+        SELECT
+            sp.`$studentPrimary` AS student_id,
+            $studentName AS student_name,
+            $studentNumber AS student_number
+        FROM student_profiles sp
+    ";
+
+    // Join users only if student_profiles has a user_id column.
+    if ($studentUserFK && $userPrimary) {
+        $studentListQuery .= "
+            LEFT JOIN users su
+                ON su.`$userPrimary` = sp.`$studentUserFK`
+        ";
+    }
+
+    $studentListQuery .= "
+        ORDER BY student_name ASC
+    ";
+
+    $studentListResult = $db->query($studentListQuery);
+
+    if ($studentListResult) {
+        while ($row = $studentListResult->fetch_assoc()) {
+            $students[] = $row;
         }
     }
 }
@@ -309,6 +542,198 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     // -----------------------------------------------------
+// CREATE APPOINTMENT ON BEHALF OF A STUDENT
+// -----------------------------------------------------
+if ($action === 'create') {
+
+    $studentId = (int)($_POST['student_id'] ?? 0);
+    $appointmentDate = trim($_POST['appointment_date'] ?? '');
+    $appointmentTime = trim($_POST['appointment_time'] ?? '');
+    $appointmentType = trim($_POST['appointment_type'] ?? '');
+    $reason = trim($_POST['reason'] ?? '');
+
+    if (
+        $studentId <= 0 ||
+        $appointmentDate === '' ||
+        $appointmentTime === '' ||
+        $appointmentType === '' ||
+        $reason === ''
+    ) {
+        appointmentFlash(
+            'error',
+            'Please complete all required appointment fields.'
+        );
+
+        appointmentRedirect();
+    }
+
+    // Validate date and time.
+    $dateObject = DateTime::createFromFormat(
+        '!Y-m-d',
+        $appointmentDate
+    );
+
+    $timeObject = DateTime::createFromFormat(
+        '!H:i',
+        $appointmentTime
+    );
+
+    if (
+        !$dateObject ||
+        $dateObject->format('Y-m-d') !== $appointmentDate ||
+        !$timeObject ||
+        $timeObject->format('H:i') !== $appointmentTime
+    ) {
+        appointmentFlash('error', 'Invalid appointment date or time.');
+        appointmentRedirect();
+    }
+
+    if ($appointmentDate < date('Y-m-d')) {
+        appointmentFlash(
+            'error',
+            'Appointment date cannot be in the past.'
+        );
+
+        appointmentRedirect();
+    }
+
+    $allowedTypes = [
+        'Individual Counseling',
+        'Academic Counseling',
+        'Personal Counseling',
+        'Career Counseling',
+        'Other'
+    ];
+
+    if (!in_array($appointmentType, $allowedTypes, true)) {
+        appointmentFlash('error', 'Invalid appointment type.');
+        appointmentRedirect();
+    }
+
+    // Verify that the selected student exists.
+    $studentCheck = $db->prepare("
+        SELECT student_id
+        FROM student_profiles
+        WHERE student_id = ?
+        LIMIT 1
+    ");
+
+    $studentCheck->bind_param("i", $studentId);
+    $studentCheck->execute();
+
+    $studentExists = $studentCheck->get_result()->fetch_assoc();
+    $studentCheck->close();
+
+    if (!$studentExists) {
+        appointmentFlash('error', 'Selected student was not found.');
+        appointmentRedirect();
+    }
+
+    // Prevent duplicate pending or approved appointments.
+    $duplicateStmt = $db->prepare("
+        SELECT COUNT(*) AS total
+        FROM appointments
+        WHERE student_id = ?
+          AND appointment_date = ?
+          AND appointment_time = ?
+          AND status IN ('pending', 'approved')
+    ");
+
+    $duplicateStmt->bind_param(
+        "iss",
+        $studentId,
+        $appointmentDate,
+        $appointmentTime
+    );
+
+    $duplicateStmt->execute();
+
+    $duplicateCount = (int)$duplicateStmt
+        ->get_result()
+        ->fetch_assoc()['total'];
+
+    $duplicateStmt->close();
+
+    if ($duplicateCount > 0) {
+        appointmentFlash(
+            'error',
+            'The student already has a pending or approved appointment for this date and time.'
+        );
+
+        appointmentRedirect();
+    }
+
+    // Insert using the same structure as student appointment requests.
+    $stmt = $db->prepare("
+        INSERT INTO appointments (
+            student_id,
+            counselor_id,
+            appointment_date,
+            appointment_time,
+            appointment_type,
+            reason,
+            status
+        )
+        VALUES (?, NULL, ?, ?, ?, ?, 'pending')
+    ");
+
+    if (!$stmt) {
+        appointmentFlash('error', 'Unable to prepare appointment creation.');
+        appointmentRedirect();
+    }
+
+    $stmt->bind_param(
+        "issss",
+        $studentId,
+        $appointmentDate,
+        $appointmentTime,
+        $appointmentType,
+        $reason
+    );
+
+    if ($stmt->execute()) {
+
+        $newAppointmentId = (int)$db->insert_id;
+
+        appointmentNotifyStudent(
+            $db,
+            $newAppointmentId,
+            'Appointment Created',
+            'The administrator created a guidance appointment request on your behalf for ' .
+                date('F d, Y', strtotime($appointmentDate)) .
+                ' at ' .
+                date('h:i A', strtotime($appointmentTime)) .
+                '. The appointment is currently pending review.',
+            'appointment_request'
+        );
+
+        appointmentNotifyCounselors(
+            $db,
+            $newAppointmentId,
+            'New Appointment Request',
+            'A new appointment request has been created by the administrator and is awaiting review.',
+            'appointment_request'
+        );
+
+        appointmentFlash(
+            'success',
+            'Appointment successfully created. The request is now pending.'
+        );
+
+    } else {
+
+        appointmentFlash(
+            'error',
+            'Unable to create appointment: ' . $stmt->error
+        );
+    }
+
+    $stmt->close();
+
+    appointmentRedirect();
+}
+
+    // -----------------------------------------------------
     // FETCH CURRENT APPOINTMENT
     // -----------------------------------------------------
     $checkStmt = $db->prepare("
@@ -330,83 +755,149 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     $currentStatus = $currentAppointment['status'];
+// -----------------------------------------------------
+// APPROVE APPOINTMENT
+// -----------------------------------------------------
+if ($action === 'approve') {
 
-    // -----------------------------------------------------
-    // APPROVE APPOINTMENT
-    // -----------------------------------------------------
-    if ($action === 'approve') {
+    $counselorId = (int)($_POST['counselor_id'] ?? 0);
+    $notes = trim($_POST['counselor_notes'] ?? '');
 
-        $counselorId = isset($_POST['counselor_id'])
-            && $_POST['counselor_id'] !== ''
-            ? (int)$_POST['counselor_id']
-            : null;
-
-        $notes = trim($_POST['counselor_notes'] ?? '');
-
-        if ($currentStatus !== 'pending') {
-            appointmentFlash(
-                'error',
-                'Only pending appointments can be approved.'
-            );
-
-            appointmentRedirect();
-        }
-
-        if ($counselorId !== null && $staffPrimary) {
-
-            $stmt = $db->prepare("
-                UPDATE appointments
-                SET
-                    status = 'approved',
-                    counselor_id = ?,
-                    counselor_notes = ?,
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE appointment_id = ?
-            ");
-
-            $stmt->bind_param(
-                "isi",
-                $counselorId,
-                $notes,
-                $appointmentId
-            );
-
-        } else {
-
-            $stmt = $db->prepare("
-                UPDATE appointments
-                SET
-                    status = 'approved',
-                    counselor_notes = ?,
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE appointment_id = ?
-            ");
-
-            $stmt->bind_param(
-                "si",
-                $notes,
-                $appointmentId
-            );
-        }
-
-        if ($stmt && $stmt->execute()) {
-            appointmentFlash(
-                'success',
-                'Appointment successfully approved.'
-            );
-        } else {
-            appointmentFlash(
-                'error',
-                'Failed to approve appointment.'
-            );
-        }
-
-        if ($stmt) {
-            $stmt->close();
-        }
+    if ($currentStatus !== 'pending') {
+        appointmentFlash(
+            'error',
+            'Only pending appointments can be approved.'
+        );
 
         appointmentRedirect();
     }
+
+    if ($counselorId <= 0) {
+        appointmentFlash(
+            'error',
+            'Please select a counselor before approving this appointment.'
+        );
+
+        appointmentRedirect();
+    }
+
+    // Verify that the selected staff profile belongs to a counselor.
+    $counselorCheck = $db->prepare("
+        SELECT sp.staff_id
+        FROM staff_profiles sp
+        INNER JOIN users u
+            ON u.user_id = sp.user_id
+        WHERE sp.staff_id = ?
+          AND LOWER(u.role) = 'counselor'
+        LIMIT 1
+    ");
+
+    $counselorCheck->bind_param("i", $counselorId);
+    $counselorCheck->execute();
+
+    $validCounselor = $counselorCheck->get_result()->fetch_assoc();
+    $counselorCheck->close();
+
+    if (!$validCounselor) {
+        appointmentFlash('error', 'Invalid counselor selected.');
+        appointmentRedirect();
+    }
+
+    // Prevent assignment conflicts.
+    $conflictStmt = $db->prepare("
+        SELECT COUNT(*) AS total
+        FROM appointments
+        WHERE counselor_id = ?
+          AND appointment_date = (
+              SELECT appointment_date
+              FROM appointments
+              WHERE appointment_id = ?
+          )
+          AND appointment_time = (
+              SELECT appointment_time
+              FROM appointments
+              WHERE appointment_id = ?
+          )
+          AND status = 'approved'
+    ");
+
+    $conflictStmt->bind_param(
+        "iii",
+        $counselorId,
+        $appointmentId,
+        $appointmentId
+    );
+
+    $conflictStmt->execute();
+
+    $conflictCount = (int)$conflictStmt
+        ->get_result()
+        ->fetch_assoc()['total'];
+
+    $conflictStmt->close();
+
+    if ($conflictCount > 0) {
+        appointmentFlash(
+            'error',
+            'The selected counselor already has an approved appointment at that date and time.'
+        );
+
+        appointmentRedirect();
+    }
+
+    $stmt = $db->prepare("
+        UPDATE appointments
+        SET
+            status = 'approved',
+            counselor_id = ?,
+            counselor_notes = ?,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE appointment_id = ?
+          AND status = 'pending'
+    ");
+
+    $stmt->bind_param(
+        "isi",
+        $counselorId,
+        $notes,
+        $appointmentId
+    );
+
+    if ($stmt->execute() && $stmt->affected_rows === 1) {
+
+        appointmentNotifyStudent(
+            $db,
+            $appointmentId,
+            'Appointment Approved',
+            'Your guidance appointment has been approved and assigned to a counselor. Please review your appointment details.',
+            'appointment_approved'
+        );
+
+        appointmentNotifyAssignedCounselor(
+            $db,
+            $appointmentId,
+            'Appointment Assigned',
+            'An appointment has been approved and assigned to you by the administrator.',
+            'appointment_assigned'
+        );
+
+        appointmentFlash(
+            'success',
+            'Appointment approved and counselor successfully assigned.'
+        );
+
+    } else {
+
+        appointmentFlash(
+            'error',
+            'Failed to approve appointment. It may have already been processed.'
+        );
+    }
+
+    $stmt->close();
+
+    appointmentRedirect();
+}
 
     // -----------------------------------------------------
     // REJECT APPOINTMENT
@@ -509,6 +1000,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         $notes = trim($_POST['counselor_notes'] ?? '');
 
+        if (!in_array($currentStatus, ['pending', 'approved'], true)) {
+            appointmentFlash(
+                'error',
+                'Only pending or approved appointments can be updated.'
+            );
+
+            appointmentRedirect();
+        }
+
         if ($counselorId !== null && $staffPrimary) {
 
             $stmt = $db->prepare("
@@ -579,6 +1079,7 @@ $dateFilter = trim($_GET['date'] ?? '');
 $allowedStatuses = [
     'pending',
     'approved',
+    'completed',
     'rejected',
     'cancelled'
 ];
@@ -594,6 +1095,7 @@ $summary = [
     'total' => 0,
     'pending' => 0,
     'approved' => 0,
+    'completed' => 0,
     'rejected' => 0,
     'cancelled' => 0
 ];
@@ -603,6 +1105,7 @@ $summaryQuery = $db->query("
         COUNT(*) AS total,
         SUM(status = 'pending') AS pending,
         SUM(status = 'approved') AS approved,
+        SUM(status = 'completed') AS completed,
         SUM(status = 'rejected') AS rejected,
         SUM(status = 'cancelled') AS cancelled
     FROM appointments
@@ -735,9 +1238,10 @@ $query = "
         CASE a.status
             WHEN 'pending' THEN 1
             WHEN 'approved' THEN 2
-            WHEN 'rejected' THEN 3
-            WHEN 'cancelled' THEN 4
-            ELSE 5
+            WHEN 'completed' THEN 3
+            WHEN 'rejected' THEN 4
+            WHEN 'cancelled' THEN 5
+            ELSE 6
         END,
         a.appointment_date DESC,
         a.appointment_time DESC
@@ -834,6 +1338,18 @@ include __DIR__ . '/../includes/navbar.php';
 
             <div class="dashboard-card">
                 <div class="dashboard-card-icon">
+                    <i class="fas fa-calendar-check"></i>
+                </div>
+                <div class="dashboard-card-label">
+                    Completed
+                </div>
+                <div class="dashboard-card-value">
+                    <?= number_format((int)$summary['completed']) ?>
+                </div>
+            </div>
+
+            <div class="dashboard-card">
+                <div class="dashboard-card-icon">
                     <i class="fas fa-times-circle"></i>
                 </div>
                 <div class="dashboard-card-label">
@@ -866,7 +1382,20 @@ include __DIR__ . '/../includes/navbar.php';
                     <h2 class="content-card-title">
                         Appointment Management
                     </h2>
+
+                    <p class="page-subtitle">
+                        Create, review, update, and manage student appointments.
+                    </p>
                 </div>
+
+                <button
+                    type="button"
+                    class="btn-primary-green"
+                    onclick="openModal('createAppointmentModal')"
+                >
+                    <i class="fas fa-plus"></i>
+                    Create Appointment
+                </button>
             </div>
 
             <form method="GET" class="filter-form">
@@ -971,6 +1500,7 @@ include __DIR__ . '/../includes/navbar.php';
                             $statusClass = match ($status) {
                                 'pending' => 'warning',
                                 'approved' => 'success',
+                                'completed' => 'success',
                                 'rejected' => 'danger',
                                 'cancelled' => 'secondary',
                                 default => 'secondary'
@@ -1164,6 +1694,171 @@ include __DIR__ . '/../includes/navbar.php';
         <div id="viewAppointmentContent">
             Loading...
         </div>
+
+    </div>
+
+</div>
+
+<!-- ===================================================== -->
+<!-- CREATE APPOINTMENT MODAL -->
+<!-- ===================================================== -->
+<div id="createAppointmentModal" class="appointment-modal">
+
+    <div class="appointment-modal-content">
+
+        <div class="appointment-modal-header">
+            <h2>Create Appointment</h2>
+
+            <button
+                type="button"
+                class="modal-close"
+                onclick="closeModal('createAppointmentModal')"
+            >
+                &times;
+            </button>
+        </div>
+
+        <form method="POST">
+
+            <div class="modal-body">
+
+                <input
+                    type="hidden"
+                    name="csrf_token"
+                    value="<?= appointmentEscape($csrfToken) ?>"
+                >
+
+                <input
+                    type="hidden"
+                    name="action"
+                    value="create"
+                >
+
+                <div class="modal-field">
+                    <label for="create_student_id">
+                        Select Student
+                    </label>
+
+                    <select
+                        name="student_id"
+                        id="create_student_id"
+                        required
+                    >
+                        <option value="">Choose Student</option>
+
+                        <?php foreach ($students as $student): ?>
+
+                            <option value="<?= (int)$student['student_id'] ?>">
+                                <?= appointmentEscape($student['student_name']) ?>
+
+                                <?php if (!empty($student['student_number'])): ?>
+                                    - <?= appointmentEscape($student['student_number']) ?>
+                                <?php endif; ?>
+
+                            </option>
+
+                        <?php endforeach; ?>
+
+                    </select>
+                </div>
+
+                <div class="modal-field">
+                    <label for="create_appointment_date">
+                        Appointment Date
+                    </label>
+
+                    <input
+                        type="date"
+                        name="appointment_date"
+                        id="create_appointment_date"
+                        min="<?= date('Y-m-d') ?>"
+                        required
+                    >
+                </div>
+
+                <div class="modal-field">
+                    <label for="create_appointment_time">
+                        Appointment Time
+                    </label>
+
+                    <input
+                        type="time"
+                        name="appointment_time"
+                        id="create_appointment_time"
+                        required
+                    >
+                </div>
+
+                <div class="modal-field">
+                    <label for="create_appointment_type">
+                        Appointment Type
+                    </label>
+
+                    <select
+                        name="appointment_type"
+                        id="create_appointment_type"
+                        required
+                    >
+                        <option value="">Select Appointment Type</option>
+                        <option value="Individual Counseling">
+                            Individual Counseling
+                        </option>
+                        <option value="Academic Counseling">
+                            Academic Counseling
+                        </option>
+                        <option value="Personal Counseling">
+                            Personal Counseling
+                        </option>
+                        <option value="Career Counseling">
+                            Career Counseling
+                        </option>
+                        <option value="Other">
+                            Other
+                        </option>
+                    </select>
+                </div>
+
+                <div class="modal-field">
+                    <label for="create_reason">
+                        Reason for Appointment
+                    </label>
+
+                    <textarea
+                        name="reason"
+                        id="create_reason"
+                        placeholder="Enter the reason for the appointment..."
+                        required
+                    ></textarea>
+                </div>
+
+                <p class="table-subtext">
+                    The appointment will initially be saved as Pending.
+                    A counselor must review and approve the request.
+                </p>
+
+            </div>
+
+            <div class="modal-footer">
+
+                <button
+                    type="button"
+                    class="btn-outline-green"
+                    onclick="closeModal('createAppointmentModal')"
+                >
+                    Cancel
+                </button>
+
+                <button
+                    type="submit"
+                    class="btn-primary-green"
+                >
+                    <i class="fas fa-save"></i>
+                    Create Appointment
+                </button>
+
+            </div>
+
+        </form>
 
     </div>
 
@@ -1730,17 +2425,24 @@ function manageAppointment(id) {
 
 window.addEventListener('click', function(event) {
 
-    const viewModal = document.getElementById('viewAppointmentModal');
-    const manageModal = document.getElementById('manageAppointmentModal');
+    const modalIds = [
+        'createAppointmentModal',
+        'viewAppointmentModal',
+        'manageAppointmentModal'
+    ];
 
-    if (event.target === viewModal) {
-        closeModal('viewAppointmentModal');
-    }
+    modalIds.forEach(function(id) {
 
-    if (event.target === manageModal) {
-        closeModal('manageAppointmentModal');
-    }
+        const modal = document.getElementById(id);
+
+        if (event.target === modal) {
+            closeModal(id);
+        }
+
+    });
+
 });
+
 </script>
 
 <?php include __DIR__ . '/../includes/footer.php'; ?>
