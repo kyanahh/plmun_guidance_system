@@ -91,8 +91,37 @@ if (!function_exists('counselorDashboardStatusClass')) {
 /* =========================================================
    COUNSELOR INFORMATION
 ========================================================= */
-$counselorId = currentUserId();
+
+$userId = (int) currentUserId();
 $counselorName = currentUserName();
+$counselorId = 0;
+
+// Get the counselor's staff profile ID.
+$stmt = $db->prepare("
+    SELECT sp.staff_id
+    FROM staff_profiles sp
+    INNER JOIN users u
+        ON u.user_id = sp.user_id
+    WHERE sp.user_id = ?
+      AND LOWER(u.role) = 'counselor'
+    LIMIT 1
+");
+
+if (!$stmt) {
+    die("Unable to retrieve counselor information.");
+}
+
+$stmt->bind_param("i", $userId);
+$stmt->execute();
+
+$counselorProfile = $stmt->get_result()->fetch_assoc();
+$stmt->close();
+
+if (!$counselorProfile) {
+    die("Counselor profile not found. Please contact the administrator.");
+}
+
+$counselorId = (int) $counselorProfile['staff_id'];
 
 /* =========================================================
    APPOINTMENT STATISTICS

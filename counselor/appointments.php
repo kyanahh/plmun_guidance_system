@@ -300,6 +300,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         counselorAppointmentRedirect();
     }
+}
 
     $action = $_POST['action'] ?? '';
     $appointmentId = (int)($_POST['appointment_id'] ?? 0);
@@ -776,63 +777,70 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         counselorAppointmentRedirect();
     }
+// ========================================================
+// MARK APPOINTMENT AS COMPLETED
+// ========================================================
+if ($action === 'complete' && $appointmentId > 0) {
 
-    // ========================================================
-    // MARK APPOINTMENT AS COMPLETED
-    // ========================================================
-    if ($action === 'complete' && $appointmentId > 0) {
+    $stmt = $db->prepare("
+        UPDATE appointments
+        SET
+            status = 'completed',
+            updated_at = CURRENT_TIMESTAMP
+        WHERE appointment_id = ?
+          AND counselor_id = ?
+          AND status = 'approved'
+    ");
 
-        $stmt = $db->prepare("
-            UPDATE appointments
-            SET
-                status = 'completed',
-                updated_at = CURRENT_TIMESTAMP
-            WHERE appointment_id = ?
-              AND counselor_id = ?
-              AND status = 'approved'
-              AND TIMESTAMP(appointment_date, appointment_time) <= NOW()
-        ");
+    $stmt->bind_param(
+        "ii",
+        $appointmentId,
+        $counselorId
+    );
 
-        $stmt->bind_param(
-            "ii",
-            $appointmentId,
-            $counselorId
-        );
+    if ($stmt->execute() && $stmt->affected_rows === 1) {
 
-        if ($stmt->execute() && $stmt->affected_rows === 1) {
+        $stmt->close();
 
-            try {
-                counselorAppointmentNotifyStudent(
-                    $db,
-                    $appointmentId,
-                    'Appointment Completed',
-                    'Your guidance appointment has been marked as completed.',
-                    'appointment_completed'
-                );
+        try {
 
-                counselorAppointmentFlash(
-                    'success',
-                    'Appointment marked as completed and student notified.'
-                );
+            counselorAppointmentNotifyStudent(
+                $db,
+                $appointmentId,
+                'Appointment Completed',
+                'Your guidance appointment has been marked as completed.',
+                'appointment_completed'
+            );
 
-            } catch (Throwable $e) {
-                counselorAppointmentFlash(
-                    'error',
-                    'Appointment was marked completed, but the notification could not be created.'
-                );
-            }
-
-        } else {
             counselorAppointmentFlash(
-                'error',
-                'Unable to complete this appointment. It must be assigned to you, approved, and scheduled for a time that has already passed.'
+                'success',
+                'Appointment successfully marked as completed.'
+            );
+
+        } catch (Throwable $e) {
+
+            error_log(
+                'Appointment completion notification error: ' .
+                $e->getMessage()
+            );
+
+            counselorAppointmentFlash(
+                'success',
+                'Appointment completed successfully. However, the student notification could not be created.'
             );
         }
 
+    } else {
+
         $stmt->close();
-        counselorAppointmentRedirect();
+
+        counselorAppointmentFlash(
+            'error',
+            'Unable to complete this appointment. Please verify its status and counselor assignment.'
+        );
     }
 
+    counselorAppointmentRedirect();
 }
 
 // ------------------------------------------------------------
@@ -1474,7 +1482,6 @@ include __DIR__ . '/../includes/navbar.php';
 
                                         <div class="appointment-action-group">
 
-                                            <!-- EDIT -->
                                             <button
                                                 type="button"
                                                 class="appointment-action-edit"
@@ -1490,42 +1497,23 @@ include __DIR__ . '/../includes/navbar.php';
                                                 Edit
                                             </button>
 
-                                            <!-- CANCEL -->
                                             <button
                                                 type="button"
                                                 class="appointment-action-reject"
-                                                onclick="openCancelModal(
-                                                    <?= (int)$appointment['appointment_id'] ?>
-                                                )"
+                                                onclick="openCancelModal(<?= (int)$appointment['appointment_id'] ?>)"
                                             >
                                                 <i class="fas fa-ban"></i>
                                                 Cancel
                                             </button>
 
-                                            <!-- COMPLETE -->
-                                            <?php
-                                            $appointmentDateTime = strtotime(
-                                                $appointment['appointment_date'] . ' ' .
-                                                $appointment['appointment_time']
-                                            );
-
-                                            $canComplete = $appointmentDateTime <= time();
-                                            ?>
-
-                                            <?php if ($canComplete): ?>
-
-                                                <button
-                                                    type="button"
-                                                    class="appointment-action-complete"
-                                                    onclick="openCompleteModal(
-                                                        <?= (int)$appointment['appointment_id'] ?>
-                                                    )"
-                                                >
-                                                    <i class="fas fa-check-circle"></i>
-                                                    Complete
-                                                </button>
-
-                                            <?php endif; ?>
+                                            <button
+                                                type="button"
+                                                class="appointment-action-complete"
+                                                onclick="openCompleteModal(<?= (int)$appointment['appointment_id'] ?>)"
+                                            >
+                                                <i class="fas fa-check-circle"></i>
+                                                Complete
+                                            </button>
 
                                         </div>
 
